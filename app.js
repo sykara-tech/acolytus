@@ -3,7 +3,7 @@
 
 /* Acolytus — configuração e níveis de acesso */
 const firebaseConfig = {
-  databaseURL: "https://acolytus-3ae68-default-rtdb.firebaseio.com"
+  databaseURL: "https://vencia-79aaa-default-rtdb.firebaseio.com/"
 };
 
 let db = null;
