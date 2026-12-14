@@ -1,0 +1,12 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "users":      { ".read": true, ".write": true },
+    "membros":    { ".read": true, ".write": true },
+    "relatorios": { ".read": true, ".write": true },
+    "avisos":     { ".read": true, ".write": true },
+    "calendario": { ".read": true, ".write": true },
+    "_ping":      { ".read": true, ".write": true }
+  }
+}

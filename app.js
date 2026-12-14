@@ -3,7 +3,7 @@
 
 /* Acolytus — configuração e níveis de acesso */
 const firebaseConfig = {
-  databaseURL: "https://vencia-79aaa-default-rtdb.firebaseio.com/"
+  databaseURL: "https://acolytus-3ae68-default-rtdb.firebaseio.com/"
 };
 
 let db = null;
@@ -138,6 +138,85 @@ function setupDate() {
   });
 }
 
+
+/* ---- Diagnóstico e proteção contra falhas silenciosas do banco ---- */
+function dbErrorMessage(err) {
+  const code = String((err && (err.code || err.message)) || err || "");
+  if (/permission[_ ]denied/i.test(code)) {
+    return "O banco de dados recusou a gravação (PERMISSION_DENIED). As regras do Firebase estão bloqueando — veja o arquivo LEIA-ME-CORRECAO.md.";
+  }
+  if (/timeout/i.test(code)) {
+    return "O banco não respondeu a tempo. Confira a internet e as regras do Firebase.";
+  }
+  if (/network|unavailable|disconnected/i.test(code)) {
+    return "Sem conexão com o banco de dados. Confira a internet.";
+  }
+  return "Detalhe técnico: " + code;
+}
+
+function withTimeout(promise, ms = 12000) {
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error("timeout")), ms)
+    )
+  ]);
+}
+
+function dbPush(path, value) {
+  return withTimeout(db.ref(path).push(value));
+}
+
+function patchFirebaseWrites() {
+  try {
+    const Ref = firebase.database.Reference.prototype;
+    ["set", "update", "remove"].forEach((m) => {
+      if (Ref[m].__patched) return;
+      const orig = Ref[m];
+      Ref[m] = function (...args) {
+        return withTimeout(orig.apply(this, args));
+      };
+      Ref[m].__patched = true;
+    });
+  } catch (e) {
+    console.warn("patchFirebaseWrites:", e);
+  }
+}
+
+function showDbBanner(html) {
+  let b = document.getElementById("db-banner");
+  if (!b) {
+    b = document.createElement("div");
+    b.id = "db-banner";
+    b.style.cssText =
+      "position:fixed;top:0;left:0;right:0;z-index:99999;background:#8b1a1a;color:#fff;" +
+      "padding:10px 14px;font:600 14px/1.4 system-ui,sans-serif;text-align:center;" +
+      "box-shadow:0 2px 8px rgba(0,0,0,.4)";
+    document.body.appendChild(b);
+  }
+  b.innerHTML = html;
+}
+
+function hideDbBanner() {
+  document.getElementById("db-banner")?.remove();
+}
+
+async function checkDbWrite() {
+  if (!db) return false;
+  try {
+    await db.ref("_ping").set(Date.now());
+    hideDbBanner();
+    return true;
+  } catch (e) {
+    console.error("Teste de gravação falhou:", e);
+    showDbBanner(
+      "⚠ O banco de dados não está aceitando gravações — cadastros e dados NÃO serão salvos. " +
+      "Motivo: " + escapeHtml(dbErrorMessage(e))
+    );
+    return false;
+  }
+}
+
 function setFirebaseStatus(message, state = "warning") {
   if (state === "error") console.warn(message);
   else console.log(message);
@@ -155,10 +234,12 @@ function initFirebase() {
     }
     if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
     db = firebase.database();
+    patchFirebaseWrites();
     db.ref(".info/connected").on("value", (snap) => {
       setFirebaseStatus(snap.val() === true ? "online" : "offline", snap.val() ? "ok" : "warning");
     });
     ensureAdminExists();
+    checkDbWrite();
   } catch (e) {
     console.error(e);
     setFirebaseStatus(String(e.message || e), "error");
@@ -174,7 +255,7 @@ async function ensureAdminExists() {
       (u) => normalizeName(u.nome) === normalizeName(ADMIN_SEED.nome)
     );
     if (!exists) {
-      await db.ref("users").push({
+      await dbPush("users", {
         nome: ADMIN_SEED.nome,
         nasc: ADMIN_SEED.nasc,
         role: "admin",
@@ -223,6 +304,7 @@ function setupLogin() {
         currentUser = { ...ADMIN_SEED, id: "local-admin" };
         sessionStorage.setItem("acolytus_user", JSON.stringify(currentUser));
         showApp();
+        showDbBanner("⚠ Você entrou SEM conexão com o banco (" + escapeHtml(dbErrorMessage(err)) + "). Nada será salvo até corrigir.");
       } else {
         errEl.textContent = "Não deu para conectar agora. Confira a internet e tente de novo.";
         errEl.classList.remove("hidden");
@@ -489,7 +571,7 @@ function setupCalendarUI() {
       document.getElementById("modal-cal").classList.add("hidden");
       await loadCalendar();
     } catch (err) {
-      alert("Não deu para excluir. Tente de novo.");
+      console.error(err); alert("Não deu para excluir.\n\n" + dbErrorMessage(err));
     }
   });
 
@@ -538,14 +620,14 @@ function setupCalendarUI() {
       if (id) await db.ref("calendario/" + id).update(data);
       else {
         data.createdAt = Date.now();
-        await db.ref("calendario").push(data);
+        await dbPush("calendario", data);
       }
       document.getElementById("modal-cal").classList.add("hidden");
       await loadCalendar();
       if (calSelectedDate) showDayDetail(calSelectedDate);
     } catch (err) {
       console.error(err);
-      alert("Não deu para salvar o evento. Tente de novo.");
+      console.error(err); alert("Não deu para salvar o evento.\n\n" + dbErrorMessage(err));
     } finally {
       if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = "Salvar"; }
     }
@@ -592,7 +674,7 @@ window.deleteCalEventFromList = async function (id) {
     await loadCalendar();
     if (calSelectedDate) showDayDetail(calSelectedDate);
   } catch (err) {
-    alert("Não deu para excluir. Tente de novo.");
+    console.error(err); alert("Não deu para excluir.\n\n" + dbErrorMessage(err));
   }
 };
 
@@ -803,13 +885,13 @@ async function saveMembroForm(e) {
     if (id) await db.ref("membros/" + id).update(data);
     else {
       data.createdAt = Date.now();
-      await db.ref("membros").push(data);
+      await dbPush("membros", data);
     }
     document.getElementById("modal-membro").classList.add("hidden");
     await loadMembros();
     if (id && selectedMembroId === id) openMembroPerfil(id);
   } catch (err) {
-    alert("Não deu para salvar. Tente de novo.");
+    console.error(err); alert("Não deu para salvar.\n\n" + dbErrorMessage(err));
   }
 }
 
@@ -929,7 +1011,7 @@ window.deleteMembro = async function (id) {
     }
     loadMembros();
   } catch (e) {
-    alert("Não deu para excluir. Tente de novo.");
+    console.error(e); alert("Não deu para excluir.\n\n" + dbErrorMessage(e));
   }
 };
 
@@ -1031,14 +1113,14 @@ async function saveRelatorioForm(e) {
     if (id) await db.ref("relatorios/" + id).update(data);
     else {
       data.createdAt = Date.now();
-      await db.ref("relatorios").push(data);
+      await dbPush("relatorios", data);
     }
     document.getElementById("modal-relatorio").classList.add("hidden");
     await loadRelatorios();
     if (selectedMembroId) renderPerfilRelatorios(selectedMembroId);
     renderMembrosTable();
   } catch (err) {
-    alert("Não deu para salvar. Tente de novo.");
+    console.error(err); alert("Não deu para salvar.\n\n" + dbErrorMessage(err));
   }
 }
 
@@ -1119,7 +1201,7 @@ window.deleteRelatorio = async function (id) {
     await db.ref("relatorios/" + id).remove();
     await loadRelatorios();
   } catch (e) {
-    alert("Não deu para excluir. Tente de novo.");
+    console.error(e); alert("Não deu para excluir.\n\n" + dbErrorMessage(e));
   }
 };
 
@@ -1166,7 +1248,7 @@ function setupAvisosUI() {
     const titulo = document.getElementById("aviso-titulo").value.trim();
     const texto = document.getElementById("aviso-texto").value.trim();
     try {
-      await db.ref("avisos").push({
+      await dbPush("avisos", {
         titulo, texto,
         autor: currentUser.nome,
         createdAt: Date.now()
@@ -1174,7 +1256,7 @@ function setupAvisosUI() {
       document.getElementById("modal-aviso").classList.add("hidden");
       loadAvisos();
     } catch (err) {
-      alert("Não deu para publicar. Tente de novo.");
+      console.error(err); alert("Não deu para publicar.\n\n" + dbErrorMessage(err));
     }
   });
 }
@@ -1263,12 +1345,12 @@ function setupUsersUI() {
       if (id) await db.ref("users/" + id).update(data);
       else {
         data.createdAt = Date.now();
-        await db.ref("users").push(data);
+        await dbPush("users", data);
       }
       document.getElementById("modal-user").classList.add("hidden");
       loadUsers();
     } catch (err) {
-      alert("Não deu para salvar. Tente de novo.");
+      console.error(err); alert("Não deu para salvar.\n\n" + dbErrorMessage(err));
     }
   });
 }
@@ -1323,7 +1405,7 @@ window.deleteUser = async function (id) {
     await db.ref("users/" + id).remove();
     loadUsers();
   } catch (e) {
-    alert("Não deu para excluir. Tente de novo.");
+    console.error(e); alert("Não deu para excluir.\n\n" + dbErrorMessage(e));
   }
 };
 
